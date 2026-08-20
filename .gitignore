@@ -1,0 +1,9 @@
+node_modules/
+artifacts/
+cache/
+typechain-types/
+.env
+*.log
+__pycache__/
+*.pyc
+.deploy.lock

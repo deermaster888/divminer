@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Banana Miner — Circular Pool Simulator</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0d1117;
+    --bg2: #161b22;
+    --border: #30363d;
+    --text: #c9d1d9;
+    --text2: #8b949e;
+    --green: #3fb950;
+    --red: #f85149;
+    --yellow: #d2991d;
+    --blue: #58a6ff;
+    --purple: #7c3aed;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); padding: 20px; }
+  h1 { font-size: 1.8em; margin-bottom: 5px; }
+  h2 { font-size: 1.2em; color: var(--text2); margin-bottom: 20px; font-weight: 400; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; margin-bottom: 30px; }
+  .card { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 20px; }
+  .card h3 { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text2); margin-bottom: 10px; }
+  .metric { font-size: 2em; font-weight: 700; }
+  .metric.green { color: var(--green); }
+  .metric.red { color: var(--red); }
+  .metric.yellow { color: var(--yellow); }
+  .label { font-size: 0.75em; color: var(--text2); margin-top: 2px; }
+  .full-width { grid-column: 1 / -1; }
+  .chart-wrap { position: relative; height: 400px; }
+  .exp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(500px, 1fr)); gap: 20px; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.85em; }
+  th { text-align: left; color: var(--text2); padding: 8px 12px; border-bottom: 1px solid var(--border); font-weight: 600; }
+  td { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .status-solvent { color: var(--green); }
+  .status-insolvent { color: var(--red); }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.75em; font-weight: 600; }
+  .badge-danger { background: rgba(248,81,73,0.15); color: var(--red); }
+  .badge-warn { background: rgba(210,153,29,0.15); color: var(--yellow); }
+  .badge-ok { background: rgba(63,185,80,0.15); color: var(--green); }
+  .row-danger td { background: rgba(248,81,73,0.05); }
+  small { color: var(--text2); font-size: 0.8em; }
+</style>
+</head>
+<body>
+
+<h1>🍌 Banana Miner — Circular Pool Simulator</h1>
+<h2>Robinhood Testnet (chain 46630) | Monte Carlo Simulation | 8 Experiments × 210 Days</h2>
+
+<div class="grid" id="summary-cards"></div>
+
+<div class="card full-width" style="margin-bottom: 30px;">
+  <h3>🔴 Critical Graph: Pool Assets ÷ Outstanding Claims (Solvency Ratio)</h3>
+  <div class="chart-wrap"><canvas id="criticalChart"></canvas></div>
+  <small>When this ratio falls below 1.0, the system is economically insolvent — it cannot honor all outstanding claims even if it continues paying selected ones.</small>
+</div>
+
+<div class="card full-width" style="margin-bottom: 30px;">
+  <h3>📊 Experiment Summary</h3>
+  <table id="summary-table">
+    <thead><tr><th>Experiment</th><th>Final Balance</th><th>Final Liabilities</th><th>Solvency</th><th>Total Paid</th><th>Insolvent Est.</th><th>Status</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<h3 style="margin-bottom: 15px;">📈 Per-Experiment Detail Charts</h3>
+<div class="exp-grid" id="exp-charts"></div>
+
+<script>
+const COLORS = ['#58a6ff','#3fb950','#f85149','#d2991d','#7c3aed','#db61a2','#e6edf3','#3b82f6'];
+function color(i) { return COLORS[i % COLORS.length]; }
+
+async function init() {
+  const resp = await fetch('results/experiments.json');
+  const data = await resp.json();
+  const exps = Object.entries(data);
+
+  renderSummaryCards(data);
+  renderCriticalChart(data);
+  renderSummaryTable(data);
+  renderExpCharts(data);
+}
+
+function renderSummaryCards(data) {
+  const cards = document.getElementById('summary-cards');
+  const exp = data['1_growth']; // reference
+  let totalPaid = 0, totalLiab = 0, worstSolv = 1;
+  for (const [_, e] of Object.entries(data)) {
+    totalPaid += e.total_paid;
+    totalLiab += e.final_liabilities;
+    worstSolv = Math.min(worstSolv, e.final_solvency);
+  }
+  const worstInsolvent = Math.min(...Object.values(data).map(e => e.insolvent_day || Infinity));
+  cards.innerHTML = `
+    <div class="card"><h3>Total Paid Out</h3><div class="metric yellow">${fmt(totalPaid)}</div><div class="label">across all experiments</div></div>
+    <div class="card"><h3>Outstanding Claims</h3><div class="metric">${fmt(totalLiab)}</div><div class="label">virtual Bananas (not assets)</div></div>
+    <div class="card"><h3>Worst Solvency</h3><div class="metric red">${(worstSolv*100).toFixed(2)}%</div><div class="label">ratio across experiments</div></div>
+    <div class="card"><h3>Earliest Insolvency</h3><div class="metric red">${worstInsolvent === Infinity ? 'Never' : 'Day '+Math.round(worstInsolvent)}</div><div class="label">estimated from linear regression</div></div>
+  `;
+}
+
+function renderCriticalChart(data) {
+  const ctx = document.getElementById('criticalChart').getContext('2d');
+  const datasets = [];
+  let i = 0;
+  for (const [id, exp] of Object.entries(data)) {
+    const snaps = exp.snapshots;
+    const days = snaps.map(s => s.day);
+    const ratios = snaps.map(s => s.solvency < 10 ? s.solvency : null);
+    datasets.push({
+      label: id.replace(/_/g,' ').replace(/\b\w/g, l => l.toUpperCase()),
+      data: ratios,
+      borderColor: color(i),
+      backgroundColor: color(i) + '20',
+      borderWidth: 1.5,
+      pointRadius: 0,
+      tension: 0.2,
+      spanGaps: true,
+    });
+    i++;
+  }
+  new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: Array.isArray(data['1_growth']?.snapshots) ? data['1_growth'].snapshots.map(s => s.day) : [],
+      datasets,
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: '#8b949e', usePointStyle: true, boxWidth: 8 } },
+        annotation: {
+          annotations: {
+            line1: { type: 'line', yMin: 1, yMax: 1, borderColor: '#f85149', borderWidth: 2, borderDash: [6,4], label: { content: 'Insolvency threshold', display: true, position: 'end', color: '#f85149' } }
+          }
+        }
+      },
+      scales: {
+        x: { title: { display: true, text: 'Day', color: '#8b949e' }, ticks: { color: '#8b949e' }, grid: { color: '#21262d' } },
+        y: { title: { display: true, text: 'Solvency Ratio', color: '#8b949e' }, ticks: { color: '#8b949e' }, grid: { color: '#21262d' }, min: 0.975, max: 1.005 }
+      }
+    }
+  });
+}
+
+function renderSummaryTable(data) {
+  const tbody = document.querySelector('#summary-table tbody');
+  let html = '';
+  for (const [id, exp] of Object.entries(data)) {
+    const solvent = exp.final_solvency >= 1.0 || exp.insolvent_day === null;
+    const rowClass = !solvent ? 'row-danger' : '';
+    const status = exp.insolvent_day ? `<span class="badge badge-warn">INSOLVENT ~${Math.round(exp.insolvent_day)}d</span>` : `<span class="badge badge-ok">SOLVENT</span>`;
+    html += `<tr class="${rowClass}">
+      <td><strong>${exp.id.replace(/_/g,' ').toUpperCase()}</strong><br><small>${exp.description}</small></td>
+      <td>${fmt(exp.final_balance)}</td>
+      <td>${fmt(exp.final_liabilities)}</td>
+      <td>${(exp.final_solvency*100).toFixed(2)}%</td>
+      <td>${fmt(exp.total_paid)}</td>
+      <td>${exp.insolvent_day ? Math.round(exp.insolvent_day)+'d' : '—'}</td>
+      <td>${status}</td>
+    </tr>`;
+  }
+  tbody.innerHTML = html;
+}
+
+function renderExpCharts(data) {
+  const container = document.getElementById('exp-charts');
+  let html = '';
+  let i = 0;
+  for (const [id, exp] of Object.entries(data)) {
+    html += `<div class="card" style="height: 360px;">
+      <h3>${id.replace(/_/g,' ').toUpperCase()}</h3>
+      <small>${exp.description}</small>
+      <div class="chart-wrap" style="height: 280px;"><canvas id="chart-${id}"></canvas></div>
+    </div>`;
+  }
+  container.innerHTML = html;
+
+  // Render after DOM update
+  requestAnimationFrame(() => {
+    let i = 0;
+    for (const [id, exp] of Object.entries(data)) {
+      const canvas = document.getElementById('chart-' + id);
+      if (!canvas) continue;
+      const ctx = canvas.getContext('2d');
+      const snaps = exp.snapshots.filter((_, j) => j % 3 === 0); // every 3rd day for performance
+      new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: snaps.map(s => s.day),
+          datasets: [
+            { label: 'Pool Balance', data: snaps.map(s => s.balance), borderColor: '#3fb950', borderWidth: 2, pointRadius: 0, yAxisID: 'y' },
+            { label: 'Virtual Bananas (Liabilities)', data: snaps.map(s => s.total_bananas), borderColor: '#f85149', borderWidth: 2, pointRadius: 0, yAxisID: 'y' },
+            { label: 'Total Paid', data: snaps.map(s => s.total_paid), borderColor: '#d2991d', borderWidth: 1.5, pointRadius: 0, yAxisID: 'y' },
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { intersect: false, mode: 'index' },
+          plugins: { legend: { labels: { color: '#8b949e', usePointStyle: true, boxWidth: 6, font: { size: 10 } } } },
+          scales: {
+            x: { ticks: { color: '#8b949e', font: { size: 9 } }, grid: { color: '#21262d' } },
+            y: { position: 'left', ticks: { color: '#8b949e', font: { size: 9 }, callback: v => fmt(v) }, grid: { color: '#21262d' } },
+          }
+        }
+      });
+      i++;
+    }
+  });
+}
+
+function fmt(n) {
+  if (n == null || !isFinite(n)) return '—';
+  if (Math.abs(n) >= 1e9) return (n/1e9).toFixed(2)+'B';
+  if (Math.abs(n) >= 1e6) return (n/1e6).toFixed(2)+'M';
+  if (Math.abs(n) >= 1e3) return (n/1e3).toFixed(1)+'K';
+  return n.toFixed(2);
+}
+
+init();
+</script>
+</body>
+</html>
